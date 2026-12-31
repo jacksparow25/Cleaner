@@ -22,6 +22,12 @@ nav{position:fixed;bottom:0;left:0;right:0;display:flex;gap:4px;padding:8px 8px 
 nav button{flex:1;border:0;padding:0}nav button[aria-current=true]{background:var(--ac);color:var(--on)}
 .bar{height:8px;background:var(--line);border-radius:4px;overflow:hidden}.bar i{display:block;height:100%;width:0;background:var(--ac)}
 #status{min-height:24px;color:var(--mut)}.hidden{display:none !important}
+#arrange>.card:first-child{padding:20px}#mapSize{font-size:40px;font-weight:700;line-height:1.1;margin:4px 0}
+#mapBar{display:flex;height:10px;border-radius:5px;overflow:hidden;background:var(--line);margin:8px 0 16px}
+#tiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:12px}
+#tiles button{display:flex;flex-direction:column;align-items:center;padding:14px 4px;font-size:14px}
+#tiles b{display:grid;place-items:center;width:36px;height:42px;border-radius:6px 14px 6px 6px;color:#fff;margin-bottom:8px}
+#sugs button{display:block;width:100%;text-align:left;padding:10px 16px;margin-bottom:8px;overflow-wrap:anywhere}
 @media(prefers-reduced-motion:reduce){*{transition:none !important}}
 </style></head><body><main>
 <h1>Tidy Files</h1><p id="status" role="status"></p>
@@ -32,12 +38,15 @@ nav button{flex:1;border:0;padding:0}nav button[aria-current=true]{background:va
 </section>
 <section id="arrange" class="hidden"><div class="card">
  <label>Folder or drive to arrange<input id="arDir" value="Download"></label>
- <button id="drvBtn">Find my hard disk</button><div id="drvs"></div>
+ <div id="mapSize">Files map</div><small id="mapInfo">Map the folder to see what is inside.</small><div id="mapBar" aria-hidden="true"></div>
+ <button class="pri" id="mapBtn">Map my files</button><p><button id="drvBtn">Find my hard disk</button></p><div id="drvs"></div></div>
+ <div id="tiles"></div><div id="sugs"></div><div id="arOut"></div>
+ <details class="card"><summary>More options</summary>
  <label class="row"><input type="checkbox" id="arMonth"><span>Also group by month</span></label>
  <details><summary>My topics</summary><small>One per line: Topic: word, word. A file goes to the first topic whose word is in its name or folder.</small><textarea id="topics" rows="7" aria-label="Topics"></textarea></details>
- <p><button class="pri" id="tpBtn">Preview by topic (includes subfolders)</button></p>
- <p><button id="arBtn">Preview by type only</button></p><div id="arOut"></div>
- <button id="undoBtn">Undo last arrangement</button></div></section>
+ <p><button id="tpBtn">Preview by topic (includes subfolders)</button></p>
+ <p><button id="arBtn">Preview by type only</button></p></details>
+ <button id="undoBtn">Undo last arrangement</button></section>
 <section id="sync" class="hidden"><div class="card">
  <label>Copy from<input id="syFrom" value="DCIM"></label><label>Copy to<input id="syTo" value="Backup/DCIM"></label>
  <small>One way. New and changed files are copied. Nothing is removed from the source; replaced copies go to Trash.</small>
@@ -109,15 +118,38 @@ var armed=0;$('emptyBtn').onclick=function(){if(!armed){armed=setTimeout(functio
 var DEF='WhatsApp: whatsapp, -wa0\nStudy: class, lecture, lesson, exam, tutorial, course, math, physics\nSongs: song, music, lyrics\nFamily: wedding, birthday, family, trip\nMovies: movie, 1080p, 720p, bluray, web-dl\nCamera: vid_, img_, pxl_, dcim';
 $('topics').value=localStorage.getItem('tidy_topics')||DEF;$('topics').onchange=function(){localStorage.setItem('tidy_topics',this.value)};
 $('tpBtn').onclick=function(){run(async function(){var dir=folder($('arDir').value),files=[],count={},log=[];
- var rules=$('topics').value.split('\n').map(function(l){var i=l.indexOf(':');return{t:l.slice(0,i).replace(/[\\\/:*?"<>|.]/g,'').trim(),w:l.slice(i+1).toLowerCase().split(',').map(function(w){return w.trim()}).filter(Boolean)}}).filter(function(x){return x.t&&x.w.length});
+ var rules=topicRules();
  $('arOut').innerHTML='';say('Reading files…');await ls(dir);await walk(dir,files,[],0);
  var plan=files.filter(function(f){var rel=f.p.slice(dir.length+1);return rel.indexOf('Sorted/')!==0&&!/(^|\/)\./.test(rel)}).map(function(f){var low=f.p.slice(dir.length+1).toLowerCase(),e=f.n.split('.').pop().toLowerCase(),hit=rules.find(function(x){return x.w.some(function(w){return low.includes(w)})}),t=hit?hit.t:'Others',k=Object.keys(TYPES).find(function(n){return TYPES[n].split(' ').includes(e)})||'Other files';count[t]=(count[t]||0)+1;return{from:f.p,to:dir+'/Sorted/'+t+'/'+k+'/'+f.n}});
  var left=Math.max(0,plan.length-2000);plan=plan.slice(0,2000);say('Check the list, then arrange.');
  preview($('arOut'),plan,'Arrange files',async function(x){var to=await move(x.from,x.to);log.push({from:x.from,to:to});save('undo',log)});
  $('arOut').insertAdjacentHTML('afterbegin','<p>'+Object.keys(count).map(function(t){return esc(t)+': '+count[t]}).join(', ')+(left?'<small>First 2000 now, '+left+' more on the next run. Undo covers only the last run.</small>':'')+'</p>')})};
+function topicRules(){return $('topics').value.split('\n').map(function(l){var i=l.indexOf(':');return{t:l.slice(0,i).replace(/[\\\/:*?"<>|.]/g,'').trim(),w:l.slice(i+1).toLowerCase().split(',').map(function(w){return w.trim()}).filter(Boolean)}}).filter(function(x){return x.t&&x.w.length})}
+var LOOK={Images:['#2f7df0','▲','Photos'],Videos:['#6152e6','▶','Videos'],Audio:['#e8812a','♪','Audio'],Documents:['#0a9ff5','≡','Documents'],Apps:['#3fae52','◆','APKs'],Archives:['#98765a','▤','Archives'],Others:['#6b7a80','…','Others']},mapped=[],groups=[],mapDir='';
+function typeOf(n){var e=n.split('.').pop().toLowerCase();return Object.keys(TYPES).find(function(t){return TYPES[t].split(' ').includes(e)})||'Others'}
+function suggest(){var by=new Map(),rules=topicRules(),skip=/^(copy|download|document|file|image|video|audio)$/;
+ mapped.forEach(function(f){var low=f.p.slice(mapDir.length+1).toLowerCase(),hit=rules.find(function(r){return r.w.some(function(w){return low.includes(w)})}),k=hit&&hit.t;
+  if(!k){var m=/^[a-z]{4,}/.exec(f.n.toLowerCase());if(!m||skip.test(m[0]))return;k=m[0][0].toUpperCase()+m[0].slice(1)}
+  if(!by.has(k))by.set(k,{t:k,f:[]});by.get(k).f.push(f)});
+ return Array.from(by.values()).filter(function(g){return g.f.length>2}).sort(function(a,b){return b.f.length-a.f.length}).slice(0,8)}
+async function mapFiles(){var dir=folder($('arDir').value),all=[];say('Mapping files…');await ls(dir);await walk(dir,all,[],0);
+ mapDir=dir;mapped=all.filter(function(f){var r=f.p.slice(dir.length+1);return r.indexOf('Sorted/')!==0&&!/(^|\/)\./.test(r)});
+ var sum={},size=0;mapped.forEach(function(f){var k=typeOf(f.n),x=sum[k]=sum[k]||{n:0,s:0};x.n++;x.s+=f.s;size+=f.s});
+ var keys=Object.keys(LOOK).filter(function(k){return sum[k]});
+ $('mapSize').textContent=kb(size);$('mapInfo').textContent=mapped.length+' files to arrange in '+dir;
+ $('mapBar').innerHTML=keys.map(function(k){return'<i style="width:'+(size?sum[k].s*100/size:0)+'%;background:'+LOOK[k][0]+'"></i>'}).join('');
+ $('tiles').innerHTML=keys.map(function(k){return'<button data-k="'+k+'"><b style="background:'+LOOK[k][0]+'">'+LOOK[k][1]+'</b>'+LOOK[k][2]+'<small>'+sum[k].n+'</small></button>'}).join('');
+ groups=suggest();$('sugs').innerHTML=groups.length?'<h3>Suggestions from names</h3>'+groups.map(function(g,i){return'<button data-g="'+i+'">'+esc(g.t)+'<small>'+g.f.length+' files to Sorted/'+esc(g.t)+'</small></button>'}).join(''):'';
+ $('arOut').innerHTML='';say('Tap a type or a suggestion to check it before moving.')}
+function pick(name,list){run(async function(){var month=$('arMonth').checked,log=[],plan=list.filter(function(f){return!f.gone}).slice(0,2000).map(function(f){var d=new Date(f.m);return{f:f,from:f.p,to:mapDir+'/Sorted/'+name+(month?'/'+d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0'):'')+'/'+f.n}});
+ preview($('arOut'),plan,'Arrange files',async function(x){var to=await move(x.from,x.to);x.f.gone=true;log.push({from:x.from,to:to});save('undo',log)});say('Check the list, then arrange.');$('arOut').scrollIntoView()})}
+$('mapBtn').onclick=function(){run(mapFiles)};
+$('tiles').onclick=function(e){var b=e.target.closest('button');if(b)pick(b.dataset.k,mapped.filter(function(f){return typeOf(f.n)===b.dataset.k}))};
+$('sugs').onclick=function(e){var b=e.target.closest('button');if(b){var g=groups[b.dataset.g];pick(g.t,g.f)}};
+$('arDir').oninput=function(){mapped=[];groups=[];$('tiles').innerHTML=$('sugs').innerHTML=$('mapBar').innerHTML=$('arOut').innerHTML='';$('mapSize').textContent='Files map';$('mapInfo').textContent='Map the folder to see what is inside.'};
 $('drvBtn').onclick=function(){run(async function(){var l=[];try{l=(await ls('/storage')).filter(function(f){return f.name!=='emulated'&&f.name!=='self'})}catch(e){}
  $('drvs').innerHTML=l.map(function(f){return'<p><button data-d="/storage/'+esc(f.name)+'">Drive '+esc(f.name)+'</button></p>'}).join('')||'<small>No drive found. Plug it in with OTG, or type its path, such as /storage/1A2B-3C4D (the code your Files app shows).</small>'})};
-$('drvs').onclick=function(e){if(e.target.dataset.d)$('arDir').value=e.target.dataset.d};
+$('drvs').onclick=function(e){if(e.target.dataset.d){$('arDir').value=e.target.dataset.d;$('arDir').oninput()}};
 var tab='clean';function go(t){tab=t;['clean','arrange','sync','settingsScreen'].forEach(function(i){$(i).classList.toggle('hidden',i!==t)});document.querySelectorAll('nav button').forEach(function(b){b.setAttribute('aria-current',b.dataset.t===t)})}
 document.querySelector('nav').onclick=function(e){if(e.target.dataset.t)go(e.target.dataset.t)};
 $('settingsBackBtn').onclick=function(){go('clean')};window.appGoSettings=function(){go('settingsScreen')};
@@ -191,3 +223,8 @@ var mq=matchMedia('(prefers-color-scheme:dark)');function theme(){if(window.nati
   function start(){loadCat();setTimeout(check,2500);document.addEventListener('visibilitychange',function(){if(!document.hidden)check()})}
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start);else start()
 })();</script></body></html>
+
+<!--AIBOX-TEST open Arrange and tap Map my files, see size, colour bar and type tiles -->
+<!--AIBOX-TEST tap a suggestion, see the file list and Arrange files button -->
+<!--AIBOX-TEST arrange then tap Undo last arrangement, see files back -->
+<!--AIBOX-NOTE map-update | done: Arrange tab has files map, type tiles and name suggestions | pending: move to hard disk -->
