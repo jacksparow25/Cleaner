@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Tidy Files</title>
+<script src="app-config.js"></script><script src="capacitor-bridge.js" defer></script>
+<style>
+:root{--bg:#f3f6f7;--card:#fff;--tx:#132025;--mut:#566970;--line:#d5dfe2;--ac:#08766b;--on:#fff;--r:12px}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1417;--card:#182126;--tx:#e7edf0;--mut:#9db0b7;--line:#2b383f;--ac:#3ccbb8;--on:#05211d}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:16px/1.45 system-ui,sans-serif}
+main{max-width:720px;margin:auto;padding:16px 16px 96px}h1{font-size:26px;margin:8px 0 16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:16px;margin-bottom:12px}
+button,input,select,summary{font:inherit;min-height:48px;border-radius:var(--r)}
+button{border:1px solid var(--line);background:var(--card);color:var(--tx);padding:0 16px;font-weight:600;transition:.15s}
+button.pri{background:var(--ac);border-color:var(--ac);color:var(--on);width:100%}button:disabled{opacity:.5}
+input:not([type=checkbox]),select{width:100%;border:1px solid var(--line);background:var(--bg);color:var(--tx);padding:0 12px;margin:4px 0 12px}
+input[type=checkbox]{width:22px;height:22px;accent-color:var(--ac);flex:none}
+:focus-visible{outline:3px solid var(--ac);outline-offset:2px}
+label.row{display:flex;gap:12px;align-items:center;min-height:52px;border-top:1px solid var(--line)}
+.row span{min-width:0;overflow-wrap:anywhere;flex:1}small{color:var(--mut);display:block}
+summary{display:flex;align-items:center;justify-content:space-between;font-weight:600;cursor:pointer}
+#gauge{font-size:44px;font-weight:700;color:var(--ac);line-height:1.1}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;gap:4px;padding:8px 8px calc(8px + env(safe-area-inset-bottom));background:var(--card);border-top:1px solid var(--line)}
+nav button{flex:1;border:0;padding:0}nav button[aria-current=true]{background:var(--ac);color:var(--on)}
+.bar{height:8px;background:var(--line);border-radius:4px;overflow:hidden}.bar i{display:block;height:100%;width:0;background:var(--ac)}
+#status{min-height:24px;color:var(--mut)}.hidden{display:none !important}
+@media(prefers-reduced-motion:reduce){*{transition:none !important}}
+</style></head><body><main>
+<h1>Tidy Files</h1><p id="status" role="status"></p>
+<section id="clean">
+ <div class="card"><div id="gauge">0 KB</div><small id="sum">Scan to find space you can free.</small><p><button class="pri" id="scanBtn">Scan storage</button></p></div>
+ <div id="results"></div>
+ <button class="pri hidden" id="cleanBtn">Move selected to Trash</button>
+</section>
+<section id="arrange" class="hidden"><div class="card">
+ <label>Folder to arrange<input id="arDir" value="Download"></label>
+ <label class="row"><input type="checkbox" id="arMonth"><span>Also group by month</span></label>
+ <p><button class="pri" id="arBtn">Preview arrangement</button></p><div id="arOut"></div>
+ <button id="undoBtn">Undo last arrangement</button></div></section>
+<section id="sync" class="hidden"><div class="card">
+ <label>Copy from<input id="syFrom" value="DCIM"></label><label>Copy to<input id="syTo" value="Backup/DCIM"></label>
+ <small>One way. New and changed files are copied. Nothing is removed from the source; replaced copies go to Trash.</small>
+ <p><button class="pri" id="syBtn">Preview sync</button></p><div id="syOut"></div></div></section>
+<section id="settingsScreen" class="hidden">
+ <p><button id="settingsBackBtn">Back</button></p>
+ <div class="card"><h2>Trash</h2><small id="trashInfo"></small><p><button id="restoreBtn">Restore all</button> <button id="emptyBtn">Empty Trash</button></p></div>
+ <div class="card" id="updCard"><h2>App updates</h2><small id="updVer"></small><p id="updMsg"></p>
+  <div class="bar hidden" id="updBarWrap"><i id="updBar"></i></div>
+  <p><button id="updCheckBtn">Check for updates</button> <button id="updInstallBtn" class="hidden">Install update</button></p>
+  <label class="row"><input type="checkbox" id="updAuto"><span>Check automatically</span></label>
+  <details><summary>Update link (advanced)</summary><input id="updUrl" type="url" aria-label="Update link"></details></div>
+</section></main>
+<nav><button data-t="clean" aria-current="true">Clean</button><button data-t="arrange">Arrange</button><button data-t="sync">Sync</button><button data-t="settingsScreen">Settings</button></nav>
+<script>
+var $=function(i){return document.getElementById(i)},C=window.Capacitor,FS=C&&C.Plugins&&C.Plugins.Filesystem,D='EXTERNAL_STORAGE',TRASH='TidyTrash',busy=false,found={};
+function esc(s){return String(s).replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
+function kb(n){return n>1073741824?(n/1073741824).toFixed(2)+' GB':n>1048576?(n/1048576).toFixed(1)+' MB':Math.round(n/1024)+' KB'}
+function say(t){$('status').textContent=t}
+function load(k){try{return JSON.parse(localStorage.getItem('tidy_'+k))||[]}catch(e){return[]}}
+function save(k,v){localStorage.setItem('tidy_'+k,JSON.stringify(v))}
+function join(a,b){return a?a+'/'+b:b}
+function folder(v){v=v.trim().replace(/^\/+|\/+$/g,'');if(!v||v.split('/').some(function(p){return p==='..'||p==='.'||!p})||v===TRASH||v==='Android')throw Error('Enter a folder name such as Download or Pictures/Trips.');return v}
+function ls(p){return FS.readdir({path:p,directory:D}).then(function(r){return r.files})}
+async function stat(p){try{return await FS.stat({path:p,directory:D})}catch(e){return null}}
+async function mkdir(p){if(p&&!await stat(p))await FS.mkdir({path:p,directory:D,recursive:true})}
+async function free(p){var i=p.lastIndexOf('.'),d=p.lastIndexOf('/'),a=i>d+1?p.slice(0,i):p,x=i>d+1?p.slice(i):'',n=1,q=p;while(await stat(q))q=a+' ('+n++ +')'+x;return q}
+async function move(a,b){await mkdir(b.slice(0,Math.max(0,b.lastIndexOf('/'))));b=await free(b);await FS.rename({from:a,to:b,directory:D,toDirectory:D});return b}
+async function toTrash(p){await mkdir(TRASH);var to=await move(p,TRASH+'/'+Date.now()+'_'+p.split('/').pop()),l=load('trash');l.push({from:p,to:to});save('trash',l)}
+async function walk(p,files,empty,depth){var l;try{l=await ls(p)}catch(e){return}
+ if(p&&!l.length&&p.indexOf('/')>0)empty.push(p);
+ for(var f of l){var q=join(p,f.name);if(q==='Android'||q===TRASH)continue;
+  if(f.type==='directory'){if(depth<12)await walk(q,files,empty,depth+1)}else{files.push({p:q,n:f.name,s:+f.size||0,m:+f.mtime||0});if(files.length%500===0)say('Scanned '+files.length+' files…')}}}
+async function hash(p){var r=await FS.readFile({path:p,directory:D}),h=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(r.data));return Array.from(new Uint8Array(h)).join()}
+async function run(fn){if(busy)return say('Please wait for the current task.');if(!FS)return say('File tools work in the installed Android app.');busy=true;try{await fn()}catch(e){say('Stopped: '+(e.message||e)+'. Check "All files access" is allowed for Tidy Files.')}busy=false;trashInfo()}
+function rows(a,on){return a.map(function(f){return'<label class="row"><input type="checkbox" data-p="'+esc(f.p)+'" data-s="'+f.s+'"'+(on?' checked':'')+'><span>'+esc(f.n)+'<small>'+esc(f.p)+(f.dir?'':' ('+kb(f.s)+')')+'</small></span></label>'}).join('')}
+function total(){var s=0,n=0;document.querySelectorAll('#results input:checked').forEach(function(c){s+=+c.dataset.s;n++});$('gauge').textContent=kb(s);$('sum').textContent=n+' items selected';$('cleanBtn').classList.toggle('hidden',!n)}
+async function scan(){var files=[],empty=[],now=Date.now();say('Scanning…');await ls('');await walk('',files,empty,0);
+ found={'Junk files':[],'App installers (APK)':[],'Duplicate copies':[],'Large files (over 50 MB)':[],'Old downloads (over 90 days)':[],'Empty folders':empty.map(function(p){return{p:p,n:p.split('/').pop(),s:0,dir:1}})};
+ var by={},used=new Set();
+ files.forEach(function(f){var k=/\.(tmp|temp|log|bak|crdownload|part)$|^(thumbs\.db|\.ds_store)$/i.test(f.n)||/(^|\/)\.thumbnails\//.test(f.p)?'Junk files':/\.apk$/i.test(f.n)?'App installers (APK)':'';if(k){found[k].push(f);used.add(f)}else if(f.s>0&&f.s<=26214400)(by[f.s]=by[f.s]||[]).push(f)});
+ var groups=Object.values(by).filter(function(g){return g.length>1}),i=0;
+ for(var g of groups){say('Comparing duplicates '+(++i)+' of '+groups.length);var seen={};g.sort(function(a,b){return a.m-b.m});for(var f of g){try{var h=await hash(f.p);if(seen[h]){found['Duplicate copies'].push(f);used.add(f)}else seen[h]=1}catch(e){}}
+  }
+ files.forEach(function(f){if(f.s>52428800&&!used.has(f))found['Large files (over 50 MB)'].push(f);else if(!used.has(f)&&/^Download\//.test(f.p)&&f.m&&now-f.m>7776e6)found['Old downloads (over 90 days)'].push(f)});
+ $('results').innerHTML=Object.keys(found).map(function(k,i){var a=found[k].sort(function(x,y){return y.s-x.s});return a.length?'<details class="card"><summary>'+k+'<span>'+a.length+'</span></summary>'+(a.length>200?'<small>Showing the 200 largest. Scan again after cleaning.</small>':'')+rows(a.slice(0,200),i<3||i===5)+'</details>':''}).join('');
+ total();say('Scanned '+files.length+' files. Open a group to check it before cleaning.')}
+$('scanBtn').onclick=function(){run(scan)};$('results').onchange=total;
+$('cleanBtn').onclick=function(){run(async function(){var l=[...document.querySelectorAll('#results input:checked')],n=0,bad=0;for(var c of l){var p=c.dataset.p;try{if(found['Empty folders'].some(function(f){return f.p===p}))await FS.rmdir({path:p,directory:D});else await toTrash(p);n++;say('Cleaning '+n+' of '+l.length)}catch(e){bad++}}
+ await scan();say(n+' items cleaned'+(bad?', '+bad+' could not be moved':'')+'. Empty Trash in Settings to free the space.')})};
+var TYPES={Images:'jpg jpeg png gif webp heic bmp svg',Videos:'mp4 mkv avi mov webm 3gp',Audio:'mp3 m4a wav ogg flac aac opus',Documents:'pdf doc docx xls xlsx ppt pptx txt csv odt epub',Archives:'zip rar 7z tar gz',Apps:'apk xapk'};
+function preview(box,plan,label,go){box.innerHTML=plan.length?'<p>'+plan.length+' files</p>'+plan.slice(0,100).map(function(x){return'<label class="row"><span>'+esc(x.from)+'<small>to '+esc(x.to)+'</small></span></label>'}).join('')+'<p><button class="pri">'+label+'</button></p>':'<p>Nothing to do. This folder is already in order.</p>';
+ var b=box.querySelector('button');if(b)b.onclick=function(){run(async function(){var n=0,bad=0;for(var x of plan){try{await go(x);n++}catch(e){bad++}say(n+' of '+plan.length)}box.innerHTML='';say('Done: '+n+' files'+(bad?', '+bad+' failed':'')+'.')})}}
+$('arBtn').onclick=function(){run(async function(){var dir=folder($('arDir').value),plan=(await ls(dir)).filter(function(f){return f.type==='file'&&f.name[0]!=='.'}).map(function(f){var e=f.name.split('.').pop().toLowerCase(),k=Object.keys(TYPES).find(function(t){return TYPES[t].split(' ').includes(e)})||'Others',d=new Date(+f.mtime),m=$('arMonth').checked?'/'+d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0'):'';return{from:dir+'/'+f.name,to:dir+'/'+k+m+'/'+f.name}});
+ var log=[];say('Check the list, then arrange.');preview($('arOut'),plan,'Arrange files',async function(x){var to=await move(x.from,x.to);log.push({from:x.from,to:to});save('undo',log)})})};
+async function back(key){var l=load(key),left=[],n=0;for(var x of l.reverse()){try{await move(x.to,x.from);n++}catch(e){left.unshift(x)}}save(key,left);say(n+' files put back'+(left.length?', '+left.length+' could not be':'')+'.')}
+$('undoBtn').onclick=function(){run(function(){return back('undo')})};
+$('syBtn').onclick=function(){run(async function(){var a=folder($('syFrom').value),b=folder($('syTo').value);if((a+'/').indexOf(b+'/')===0||(b+'/').indexOf(a+'/')===0)throw Error('Choose two separate folders.');
+ save('sync',[a,b]);await ls(a);var files=[],plan=[];await walk(a,files,[],0);for(var f of files){var to=b+f.p.slice(a.length),t=await stat(to);if(!t||+t.size!==f.s||f.m>+t.mtime)plan.push({from:f.p,to:to,old:!!t})}
+ say('Check the list, then sync.');preview($('syOut'),plan,'Copy files',async function(x){if(x.old)await toTrash(x.to);await mkdir(x.to.slice(0,x.to.lastIndexOf('/')));await FS.copy({from:x.from,to:x.to,directory:D,toDirectory:D})})})};
+function trashInfo(){$('trashInfo').textContent=load('trash').length+' files in '+TRASH+'. They use space until you empty it.'}
+$('restoreBtn').onclick=function(){run(function(){return back('trash')})};
+var armed=0;$('emptyBtn').onclick=function(){if(!armed){armed=setTimeout(function(){armed=0;$('emptyBtn').textContent='Empty Trash'},4000);$('emptyBtn').textContent='Tap again to delete forever';return}clearTimeout(armed);armed=0;$('emptyBtn').textContent='Empty Trash';
+ run(async function(){if(await stat(TRASH))await FS.rmdir({path:TRASH,directory:D,recursive:true});save('trash',[]);say('Trash emptied.')})};
+var tab='clean';function go(t){tab=t;['clean','arrange','sync','settingsScreen'].forEach(function(i){$(i).classList.toggle('hidden',i!==t)});document.querySelectorAll('nav button').forEach(function(b){b.setAttribute('aria-current',b.dataset.t===t)})}
+document.querySelector('nav').onclick=function(e){if(e.target.dataset.t)go(e.target.dataset.t)};
+$('settingsBackBtn').onclick=function(){go('clean')};window.appGoSettings=function(){go('settingsScreen')};
+var sv=load('sync');if(sv.length){$('syFrom').value=sv[0];$('syTo').value=sv[1]}
+trashInfo();
+var mq=matchMedia('(prefers-color-scheme:dark)');function theme(){if(window.nativeTheme)nativeTheme(mq.matches?'#0f1417':'#f3f6f7',mq.matches)}mq.onchange=theme;addEventListener('load',theme);
+</script><script id="aiboxHead">(function HEAD_CLIENT(){
+  if(window.__aiboxHead)return;window.__aiboxHead=1;
+  var C=window.APP_CONFIG||{},m=/github\.com\/([^\/\s]+\/[^\/\s]+)\//.exec(C.updateUrl||'');
+  if(!m||!C.version||C.version==='dev')return;
+  var repo=m[1],cur=String(C.version).replace(/^v/i,''),P='aiboxhead_'+repo.replace(/[^\w]/g,'_')+'_';
+  function ls(k,v){try{if(v===undefined)return localStorage.getItem(P+k)||'';if(v==='')localStorage.removeItem(P+k);else localStorage.setItem(P+k,v)}catch(e){}return ''}
+  function cmp(a,b){a=String(a).replace(/^v/i,'').split('.');b=String(b).replace(/^v/i,'').split('.');for(var i=0;i<Math.max(a.length,b.length);i++){var x=parseInt(a[i],10)||0,y=parseInt(b[i],10)||0;if(x!==y)return x>y?1:-1}return 0}
+  function el(t,css,txt){var e=document.createElement(t);if(css)e.style.cssText=css;if(txt!=null)e.textContent=txt;return e}
+  var BASE='font-family:inherit;',BTN='padding:12px 16px;border:0;border-radius:12px;font-size:1rem;font-weight:700;background:var(--accent,#ff9f1c);color:#1a1200;cursor:pointer;';
+  var BTN2='padding:12px 16px;border:1px solid currentColor;border-radius:12px;font-size:1rem;font-weight:700;background:transparent;color:inherit;cursor:pointer;';
+  var box=null,stt=null,tmr=0;
+  function openUrl(u){try{window.open(u,'_blank')}catch(e){location.href=u}}
+  function ready(f){if(document.body)f();else document.addEventListener('DOMContentLoaded',f)}
+  function st(t){if(stt)stt.textContent=t}
+  function done(tag){if(tag)ls('later',tag);clearInterval(tmr);try{if(box)box.remove()}catch(e){}box=null;stt=null}
+  function upd(){var chk=document.getElementById('updCheckBtn');
+    if(!chk){openUrl('https://github.com/'+repo+'/releases/latest');return}
+    st('Checking for the update…');chk.click();var n=0,went=0;clearInterval(tmr);
+    tmr=setInterval(function(){n++;var ins=document.getElementById('updInstallBtn'),mg=document.getElementById('updMsg');
+      if(mg&&mg.textContent)st(mg.textContent);
+      if(ins&&!went&&!ins.classList.contains('hidden')){went=1;ins.click()}
+      if(n===40&&!went)st('Could not start the update here. You can update later from Settings.');
+      if(n>600||!box)clearInterval(tmr)},500)}
+  function show(tag,notes){ready(function(){if(box)return;
+    box=el('div','position:fixed;left:0;top:0;right:0;bottom:0;z-index:2147482000;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;padding:18px;'+BASE);
+    var card=el('div','background:var(--panel,#171e23);color:var(--text,#e7edf0);border:1px solid var(--line,#2a363e);border-radius:16px;padding:18px;max-width:420px;width:100%;max-height:85vh;overflow:auto;box-shadow:0 10px 40px rgba(0,0,0,.5)');
+    card.appendChild(el('div','font-size:.7rem;letter-spacing:.06em;opacity:.6;margin-bottom:6px','UPDATE AVAILABLE'));
+    card.appendChild(el('h2','margin:0 0 8px;font-size:1.15rem','A new update is ready'));
+    if(notes){card.appendChild(el('div','font-size:.8rem;opacity:.7;margin-bottom:4px','What is new'));card.appendChild(el('p','margin:0 0 12px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere',notes))}
+    stt=el('p','min-height:1.2em;margin:0 0 8px;font-size:.85rem;opacity:.85','');card.appendChild(stt);
+    var row=el('div','display:flex;gap:8px'),b1=el('button',BTN+'flex:1','Update now'),b2=el('button',BTN2+'flex:1','Later');
+    b1.onclick=upd;b2.onclick=function(){done(tag)};box.onclick=function(e){if(e.target===box)done(tag)};
+    row.appendChild(b1);row.appendChild(b2);card.appendChild(row);box.appendChild(card);document.body.appendChild(box)})}
+  function check(force){var au=document.getElementById('updAuto');if(au&&!au.checked)return;
+    if(!force&&Date.now()-(+ls('t')||0)<600000)return;ls('t',String(Date.now()));
+    try{fetch('https://raw.githubusercontent.com/'+repo+'/HEAD/aibox-notice.json?t='+(Date.now()/60000|0),{cache:'no-store'}).then(function(r){return r.ok?r.json():null}).then(function(j){
+      var a=j&&j.announce;if(!a||!a.version)return;var tag=String(a.version).replace(/^v/i,'');if(cmp(tag,cur)<=0||ls('later')===tag)return;
+      show(tag,String(a.msg||'').slice(0,600))}).catch(function(){})}catch(e){}}
+  var cat=null;
+  function others(){return((cat&&cat.apps)||[]).filter(function(a){return a&&a.repo&&String(a.repo).toLowerCase()!==repo.toLowerCase()})}
+  function paintBtn(){ready(function(){var card=document.getElementById('updCard'),b=document.getElementById('aiboxMoreBtn');
+    if(!others().length){if(b)b.remove();return}
+    if(!card)return;var label='More apps from '+(cat.owner||'the owner');
+    if(!b){b=el('button','padding:10px 16px;margin:6px',label);b.id='aiboxMoreBtn';b.type='button';b.onclick=more;card.appendChild(b)}else b.textContent=label})}
+  function loadCat(){try{cat=JSON.parse(ls('cat')||'null')}catch(e){cat=null}paintBtn();
+    try{fetch('https://raw.githubusercontent.com/'+repo.split('/')[0]+'/aibox-catalog/HEAD/apps.json?t='+(Date.now()/60000|0),{cache:'no-store'}).then(function(r){return r.ok?r.json():null}).then(function(j){if(!j||!j.apps)return;cat=j;ls('cat',JSON.stringify(j));paintBtn()}).catch(function(){})}catch(e){}}
+  function grab(a,btn,msg){btn.disabled=true;msg.textContent='Looking for the latest version…';
+    fetch('https://api.github.com/repos/'+a.repo+'/releases/latest',{headers:{'Accept':'application/vnd.github+json'}}).then(function(r){if(!r.ok)throw new Error('none');return r.json()}).then(function(j){
+      var f=(j.assets||[]).filter(function(x){return /\.apk$/i.test(x.name)})[0];if(!f)throw new Error('none');msg.textContent='Downloading '+f.name+'…';
+      return fetch(f.url,{headers:{'Accept':'application/octet-stream'}}).then(function(r){if(!r.ok)throw new Error('dl');return r.blob()}).then(function(bl){
+        var u=URL.createObjectURL(bl),x=document.createElement('a');x.href=u;x.download=f.name;document.body.appendChild(x);x.click();x.remove();setTimeout(function(){URL.revokeObjectURL(u)},4000);
+        msg.textContent='Downloaded. Open it from Downloads or the notification and tap Install.'},function(){try{window.open(f.browser_download_url,'_blank')}catch(e){}msg.textContent='Opening the download in your browser…'})})
+    .catch(function(e){msg.textContent=e&&e.message==='none'?'Not available to download yet.':'Could not download. Try again later.'}).then(function(){btn.disabled=false})}
+  function more(){ready(function(){var l=others();if(!l.length||document.getElementById('aiboxMore'))return;
+    var ov=el('div','position:fixed;left:0;top:0;right:0;bottom:0;z-index:2147482500;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;padding:18px;'+BASE);ov.id='aiboxMore';
+    var card=el('div','background:var(--panel,#171e23);color:var(--text,#e7edf0);border:1px solid var(--line,#2a363e);border-radius:16px;padding:16px;max-width:440px;width:100%;max-height:85vh;overflow:auto;box-shadow:0 10px 40px rgba(0,0,0,.5)');
+    card.appendChild(el('h2','margin:0 0 10px;font-size:1.1rem','More apps from '+(cat.owner||'the owner')));
+    l.forEach(function(a){var row=el('div','border:1px solid var(--line,#2a363e);border-radius:12px;padding:10px;margin-bottom:8px');
+      row.appendChild(el('div','font-weight:700',a.name||String(a.repo).split('/')[1]));if(a.desc)row.appendChild(el('div','font-size:.8rem;opacity:.75;margin:2px 0 8px',a.desc));
+      var b=el('button',BTN+'padding:8px 14px;font-size:.85rem','Download'),msg=el('div','font-size:.78rem;opacity:.85;margin-top:6px;min-height:1em','');
+      b.onclick=function(){grab(a,b,msg)};row.appendChild(b);row.appendChild(msg);card.appendChild(row)});
+    var x=el('button',BTN2+'width:100%','Close');x.onclick=function(){ov.remove()};card.appendChild(x);ov.onclick=function(e){if(e.target===ov)ov.remove()};
+    ov.appendChild(card);document.body.appendChild(ov)})}
+  window.aiboxHead={check:function(){check(true)},more:more};
+  function start(){loadCat();setTimeout(check,2500);document.addEventListener('visibilitychange',function(){if(!document.hidden)check()})}
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start);else start()
+})();</script></body></html>
