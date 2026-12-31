@@ -10,6 +10,7 @@ main{max-width:720px;margin:auto;padding:16px 16px 96px}h1{font-size:26px;margin
 button,input,select,summary{font:inherit;min-height:48px;border-radius:var(--r)}
 button{border:1px solid var(--line);background:var(--card);color:var(--tx);padding:0 16px;font-weight:600;transition:.15s}
 button.pri{background:var(--ac);border-color:var(--ac);color:var(--on);width:100%}button:disabled{opacity:.5}
+textarea{width:100%;font:inherit;border:1px solid var(--line);border-radius:var(--r);background:var(--bg);color:var(--tx);padding:12px}
 input:not([type=checkbox]),select{width:100%;border:1px solid var(--line);background:var(--bg);color:var(--tx);padding:0 12px;margin:4px 0 12px}
 input[type=checkbox]{width:22px;height:22px;accent-color:var(--ac);flex:none}
 :focus-visible{outline:3px solid var(--ac);outline-offset:2px}
@@ -30,9 +31,12 @@ nav button{flex:1;border:0;padding:0}nav button[aria-current=true]{background:va
  <button class="pri hidden" id="cleanBtn">Move selected to Trash</button>
 </section>
 <section id="arrange" class="hidden"><div class="card">
- <label>Folder to arrange<input id="arDir" value="Download"></label>
+ <label>Folder or drive to arrange<input id="arDir" value="Download"></label>
+ <button id="drvBtn">Find my hard disk</button><div id="drvs"></div>
  <label class="row"><input type="checkbox" id="arMonth"><span>Also group by month</span></label>
- <p><button class="pri" id="arBtn">Preview arrangement</button></p><div id="arOut"></div>
+ <details><summary>My topics</summary><small>One per line: Topic: word, word. A file goes to the first topic whose word is in its name or folder.</small><textarea id="topics" rows="7" aria-label="Topics"></textarea></details>
+ <p><button class="pri" id="tpBtn">Preview by topic (includes subfolders)</button></p>
+ <p><button id="arBtn">Preview by type only</button></p><div id="arOut"></div>
  <button id="undoBtn">Undo last arrangement</button></div></section>
 <section id="sync" class="hidden"><div class="card">
  <label>Copy from<input id="syFrom" value="DCIM"></label><label>Copy to<input id="syTo" value="Backup/DCIM"></label>
@@ -56,18 +60,22 @@ function say(t){$('status').textContent=t}
 function load(k){try{return JSON.parse(localStorage.getItem('tidy_'+k))||[]}catch(e){return[]}}
 function save(k,v){localStorage.setItem('tidy_'+k,JSON.stringify(v))}
 function join(a,b){return a?a+'/'+b:b}
-function folder(v){v=v.trim().replace(/^\/+|\/+$/g,'');if(!v||v.split('/').some(function(p){return p==='..'||p==='.'||!p})||v===TRASH||v==='Android')throw Error('Enter a folder name such as Download or Pictures/Trips.');return v}
-function ls(p){return FS.readdir({path:p,directory:D}).then(function(r){return r.files})}
-async function stat(p){try{return await FS.stat({path:p,directory:D})}catch(e){return null}}
-async function mkdir(p){if(p&&!await stat(p))await FS.mkdir({path:p,directory:D,recursive:true})}
+function uri(p){return'file://'+p.split('/').map(encodeURIComponent).join('/')}
+function o(p){return p[0]==='/'?{path:uri(p)}:{path:p,directory:D}}
+function two(a,b){return{from:o(a).path,to:o(b).path,directory:o(a).directory,toDirectory:o(b).directory}}
+function trashDir(p){var m=/^\/storage\/(emulated\/\d+|[^\/]+)\//.exec(p);return m?m[0]+TRASH:TRASH}
+function folder(v){v=v.trim().replace(/\/+$/,'');var abs=v.indexOf('/storage/')===0?'/':'';v=v.replace(/^\/+/,'');if(!v||v.split('/').some(function(p){return p==='..'||p==='.'||!p})||v===TRASH||v==='Android')throw Error('Enter a folder such as Download or /storage/1A2B-3C4D.');return abs+v}
+function ls(p){return FS.readdir(o(p)).then(function(r){return r.files})}
+async function stat(p){try{return await FS.stat(o(p))}catch(e){return null}}
+async function mkdir(p){if(p&&!await stat(p))await FS.mkdir(Object.assign({recursive:true},o(p)))}
 async function free(p){var i=p.lastIndexOf('.'),d=p.lastIndexOf('/'),a=i>d+1?p.slice(0,i):p,x=i>d+1?p.slice(i):'',n=1,q=p;while(await stat(q))q=a+' ('+n++ +')'+x;return q}
-async function move(a,b){await mkdir(b.slice(0,Math.max(0,b.lastIndexOf('/'))));b=await free(b);await FS.rename({from:a,to:b,directory:D,toDirectory:D});return b}
-async function toTrash(p){await mkdir(TRASH);var to=await move(p,TRASH+'/'+Date.now()+'_'+p.split('/').pop()),l=load('trash');l.push({from:p,to:to});save('trash',l)}
+async function move(a,b){await mkdir(b.slice(0,Math.max(0,b.lastIndexOf('/'))));b=await free(b);await FS.rename(two(a,b));return b}
+async function toTrash(p){var t=trashDir(p);await mkdir(t);var to=await move(p,t+'/'+Date.now()+'_'+p.split('/').pop()),l=load('trash');l.push({from:p,to:to});save('trash',l)}
 async function walk(p,files,empty,depth){var l;try{l=await ls(p)}catch(e){return}
  if(p&&!l.length&&p.indexOf('/')>0)empty.push(p);
- for(var f of l){var q=join(p,f.name);if(q==='Android'||q===TRASH)continue;
+ for(var f of l){var q=join(p,f.name);if(q==='Android'||f.name===TRASH||/^(\$RECYCLE\.BIN|System Volume Information)$/i.test(f.name))continue;
   if(f.type==='directory'){if(depth<12)await walk(q,files,empty,depth+1)}else{files.push({p:q,n:f.name,s:+f.size||0,m:+f.mtime||0});if(files.length%500===0)say('Scanned '+files.length+' files…')}}}
-async function hash(p){var r=await FS.readFile({path:p,directory:D}),h=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(r.data));return Array.from(new Uint8Array(h)).join()}
+async function hash(p){var r=await FS.readFile(o(p)),h=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(r.data));return Array.from(new Uint8Array(h)).join()}
 async function run(fn){if(busy)return say('Please wait for the current task.');if(!FS)return say('File tools work in the installed Android app.');busy=true;try{await fn()}catch(e){say('Stopped: '+(e.message||e)+'. Check "All files access" is allowed for Tidy Files.')}busy=false;trashInfo()}
 function rows(a,on){return a.map(function(f){return'<label class="row"><input type="checkbox" data-p="'+esc(f.p)+'" data-s="'+f.s+'"'+(on?' checked':'')+'><span>'+esc(f.n)+'<small>'+esc(f.p)+(f.dir?'':' ('+kb(f.s)+')')+'</small></span></label>'}).join('')}
 function total(){var s=0,n=0;document.querySelectorAll('#results input:checked').forEach(function(c){s+=+c.dataset.s;n++});$('gauge').textContent=kb(s);$('sum').textContent=n+' items selected';$('cleanBtn').classList.toggle('hidden',!n)}
@@ -93,11 +101,23 @@ async function back(key){var l=load(key),left=[],n=0;for(var x of l.reverse()){t
 $('undoBtn').onclick=function(){run(function(){return back('undo')})};
 $('syBtn').onclick=function(){run(async function(){var a=folder($('syFrom').value),b=folder($('syTo').value);if((a+'/').indexOf(b+'/')===0||(b+'/').indexOf(a+'/')===0)throw Error('Choose two separate folders.');
  save('sync',[a,b]);await ls(a);var files=[],plan=[];await walk(a,files,[],0);for(var f of files){var to=b+f.p.slice(a.length),t=await stat(to);if(!t||+t.size!==f.s||f.m>+t.mtime)plan.push({from:f.p,to:to,old:!!t})}
- say('Check the list, then sync.');preview($('syOut'),plan,'Copy files',async function(x){if(x.old)await toTrash(x.to);await mkdir(x.to.slice(0,x.to.lastIndexOf('/')));await FS.copy({from:x.from,to:x.to,directory:D,toDirectory:D})})})};
+ say('Check the list, then sync.');preview($('syOut'),plan,'Copy files',async function(x){if(x.old)await toTrash(x.to);await mkdir(x.to.slice(0,x.to.lastIndexOf('/')));await FS.copy(two(x.from,x.to))})})};
 function trashInfo(){$('trashInfo').textContent=load('trash').length+' files in '+TRASH+'. They use space until you empty it.'}
 $('restoreBtn').onclick=function(){run(function(){return back('trash')})};
 var armed=0;$('emptyBtn').onclick=function(){if(!armed){armed=setTimeout(function(){armed=0;$('emptyBtn').textContent='Empty Trash'},4000);$('emptyBtn').textContent='Tap again to delete forever';return}clearTimeout(armed);armed=0;$('emptyBtn').textContent='Empty Trash';
- run(async function(){if(await stat(TRASH))await FS.rmdir({path:TRASH,directory:D,recursive:true});save('trash',[]);say('Trash emptied.')})};
+ run(async function(){var dirs=new Set([TRASH]);load('trash').forEach(function(x){dirs.add(x.to.slice(0,x.to.lastIndexOf('/')))});for(var t of dirs)if(await stat(t))await FS.rmdir(Object.assign({recursive:true},o(t)));save('trash',[]);say('Trash emptied.')})};
+var DEF='WhatsApp: whatsapp, -wa0\nStudy: class, lecture, lesson, exam, tutorial, course, math, physics\nSongs: song, music, lyrics\nFamily: wedding, birthday, family, trip\nMovies: movie, 1080p, 720p, bluray, web-dl\nCamera: vid_, img_, pxl_, dcim';
+$('topics').value=localStorage.getItem('tidy_topics')||DEF;$('topics').onchange=function(){localStorage.setItem('tidy_topics',this.value)};
+$('tpBtn').onclick=function(){run(async function(){var dir=folder($('arDir').value),files=[],count={},log=[];
+ var rules=$('topics').value.split('\n').map(function(l){var i=l.indexOf(':');return{t:l.slice(0,i).replace(/[\\\/:*?"<>|.]/g,'').trim(),w:l.slice(i+1).toLowerCase().split(',').map(function(w){return w.trim()}).filter(Boolean)}}).filter(function(x){return x.t&&x.w.length});
+ $('arOut').innerHTML='';say('Reading files…');await ls(dir);await walk(dir,files,[],0);
+ var plan=files.filter(function(f){var rel=f.p.slice(dir.length+1);return rel.indexOf('Sorted/')!==0&&!/(^|\/)\./.test(rel)}).map(function(f){var low=f.p.slice(dir.length+1).toLowerCase(),e=f.n.split('.').pop().toLowerCase(),hit=rules.find(function(x){return x.w.some(function(w){return low.includes(w)})}),t=hit?hit.t:'Others',k=Object.keys(TYPES).find(function(n){return TYPES[n].split(' ').includes(e)})||'Other files';count[t]=(count[t]||0)+1;return{from:f.p,to:dir+'/Sorted/'+t+'/'+k+'/'+f.n}});
+ var left=Math.max(0,plan.length-2000);plan=plan.slice(0,2000);say('Check the list, then arrange.');
+ preview($('arOut'),plan,'Arrange files',async function(x){var to=await move(x.from,x.to);log.push({from:x.from,to:to});save('undo',log)});
+ $('arOut').insertAdjacentHTML('afterbegin','<p>'+Object.keys(count).map(function(t){return esc(t)+': '+count[t]}).join(', ')+(left?'<small>First 2000 now, '+left+' more on the next run. Undo covers only the last run.</small>':'')+'</p>')})};
+$('drvBtn').onclick=function(){run(async function(){var l=[];try{l=(await ls('/storage')).filter(function(f){return f.name!=='emulated'&&f.name!=='self'})}catch(e){}
+ $('drvs').innerHTML=l.map(function(f){return'<p><button data-d="/storage/'+esc(f.name)+'">Drive '+esc(f.name)+'</button></p>'}).join('')||'<small>No drive found. Plug it in with OTG, or type its path, such as /storage/1A2B-3C4D (the code your Files app shows).</small>'})};
+$('drvs').onclick=function(e){if(e.target.dataset.d)$('arDir').value=e.target.dataset.d};
 var tab='clean';function go(t){tab=t;['clean','arrange','sync','settingsScreen'].forEach(function(i){$(i).classList.toggle('hidden',i!==t)});document.querySelectorAll('nav button').forEach(function(b){b.setAttribute('aria-current',b.dataset.t===t)})}
 document.querySelector('nav').onclick=function(e){if(e.target.dataset.t)go(e.target.dataset.t)};
 $('settingsBackBtn').onclick=function(){go('clean')};window.appGoSettings=function(){go('settingsScreen')};
